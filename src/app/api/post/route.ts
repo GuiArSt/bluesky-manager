@@ -50,86 +50,160 @@ export async function POST(req: NextRequest) {
       const buffer = Buffer.from(arrayBuffer)
 
       if (file.type?.startsWith('video/')) {
-        // Proper video service flow
-        const primaryAgent = new BskyAgent({ service: 'https://bsky.social' })
-        await primaryAgent.login({ identifier: handle, password: appPassword })
-        const userDid = primaryAgent.session?.did as string
-        // Derive user's PDS DID from DID doc
-        let pdsDid = 'did:web:bsky.social'
+        // Support Bluesky's accepted video formats: mp4, mov, webm, mpeg
+        const supportedVideoTypes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg'];
+        if (!supportedVideoTypes.includes(file.type)) {
+          return NextResponse.json({ error: 'Only MP4, MOV, WebM, and MPEG videos are supported' }, { status: 400 })
+        }
+        
+        // DEBUG: Log current agent state
+        console.log('[DEBUG] Agent info:', {
+          service: agent.service,
+          session: agent.session,
+          dispatchUrl: (agent as any).dispatchUrl,
+        })
+
+        // OFFICIAL METHOD from docs.bsky.app/docs/tutorials/video with debugging
         try {
-          const repoDesc = await primaryAgent.api.com.atproto.repo.describeRepo({ repo: userDid })
-          const didDoc: any = (repoDesc.data as any)?.didDoc
-          const services: any[] = Array.isArray(didDoc?.service) ? didDoc.service : []
-          const pds = services.find((s) => s?.id === '#atproto_pds' || s?.type === 'AtprotoPersonalDataServer')
-          const endpoint: string | undefined = pds?.serviceEndpoint
-          if (endpoint) {
-            const { host } = new URL(endpoint)
-            pdsDid = `did:web:${host}`
+          // Step 1: Create service token with PDS audience, uploadBlob scope, 30min expiry  
+          // Use the user's actual PDS (dispatchUrl), not the main service URL
+          const pdsHost = new URL((agent as any).dispatchUrl).host
+          const audienceDid = `did:web:${pdsHost}`
+          const serviceAuthRequest = {
+            aud: audienceDid,
+            lxm: 'com.atproto.repo.uploadBlob',
+            exp: Math.floor(Date.now() / 1000) + 60 * 30, // 30 minutes
           }
-        } catch {}
-
-        const exp = Math.floor(Date.now() / 1000) + 60
-        const { data: svc } = await primaryAgent.api.com.atproto.server.getServiceAuth({
-          aud: pdsDid,
-          lxm: 'com.atproto.repo.uploadBlob',
-          exp,
-        })
-        const serviceToken = svc.token
-
-        const filename = (file as any).name || 'video.mp4'
-        const commonHeaders: Record<string, string> = {
-          Authorization: `Bearer ${serviceToken}`,
-          Accept: 'application/json',
-          'Content-Type': 'video/mp4',
-          'Content-Disposition': `attachment; filename="${filename.replace(/"/g, '')}"`,
-        }
-        if (userDid && pdsDid) {
-          // Try comma-delimited, no spaces
-          commonHeaders['atproto-proxy'] = `name=${handle},did=${userDid},aud=${pdsDid}`
-        }
-
-        // Upload
-        let uploadRes = await fetch('https://video.bsky.app/xrpc/app.bsky.video.uploadVideo', {
-          method: 'POST',
-          headers: commonHeaders,
-          body: buffer,
-        })
-        let uploadJson: any = null
-        try { uploadJson = await uploadRes.json() } catch { uploadJson = null }
-        if (!uploadRes.ok) {
-          const detail = uploadJson?.error || uploadJson?.message || `${uploadRes.status} ${uploadRes.statusText}`
-          // eslint-disable-next-line no-console
-          console.error('[video.upload] status', uploadRes.status, 'body', uploadJson)
-          throw new Error(`Video upload failed: ${detail}`)
-        }
-        let job = uploadJson?.jobStatus
-
-        // Poll
-        const until = Date.now() + 120_000
-        while (job?.state !== 'JOB_STATE_COMPLETED') {
-          if (job?.state === 'JOB_STATE_FAILED') throw new Error(job?.error || job?.message || 'Video processing failed')
-          if (Date.now() > until) throw new Error('Video processing timed out')
-          await new Promise((r) => setTimeout(r, 1500))
-          const statusRes = await fetch(`https://video.bsky.app/xrpc/app.bsky.video.getJobStatus?jobId=${encodeURIComponent(job.jobId)}`, {
-            headers: commonHeaders,
+          
+          console.log('[DEBUG] Service auth request:', serviceAuthRequest)
+          
+          const { data: serviceAuth } = await agent.api.com.atproto.server.getServiceAuth(serviceAuthRequest)
+          
+          console.log('[DEBUG] Service auth response:', {
+            token: serviceAuth.token ? `${serviceAuth.token.substring(0, 20)}...` : 'null',
+            tokenLength: serviceAuth.token?.length || 0
           })
-            let statusJson: any = null
-            try { statusJson = await statusRes.json() } catch { statusJson = null }
-          if (!statusRes.ok) {
-            const detail = statusJson?.error || statusJson?.message || `${statusRes.status} ${statusRes.statusText}`
-              // eslint-disable-next-line no-console
-              console.error('[video.status] status', statusRes.status, 'body', statusJson)
-            throw new Error(`Video status failed: ${detail}`)
-          }
-          job = statusJson?.jobStatus
-        }
+          
+          const token = serviceAuth.token
 
-        const videoBlob = job.blob
-        const post = await primaryAgent.post({
-          text,
-          embed: { $type: 'app.bsky.embed.video', video: videoBlob, alt: 'Uploaded via Janus' } as any,
-        })
-        return NextResponse.json({ ok: true, uri: post.uri })
+          // Step 2: Upload video directly to https://video.bsky.app
+          const uploadUrl = new URL('https://video.bsky.app/xrpc/app.bsky.video.uploadVideo')
+          uploadUrl.searchParams.set('did', agent.session?.did || '')
+          uploadUrl.searchParams.set('name', file.name || 'video.mp4')
+
+          const uploadHeaders = {
+            'Content-Type': file.type || 'video/mp4',
+            'Authorization': `Bearer ${token}`,
+          }
+
+          console.log('[DEBUG] Upload request:', {
+            url: uploadUrl.toString(),
+            headers: {
+              ...uploadHeaders,
+              'Authorization': `Bearer ${token.substring(0, 20)}...`
+            },
+            bodySize: buffer.length,
+            fileName: file.name,
+            fileType: file.type
+          })
+
+          const uploadResponse = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: uploadHeaders,
+            body: buffer,
+          })
+
+          console.log('[DEBUG] Upload response:', {
+            status: uploadResponse.status,
+            statusText: uploadResponse.statusText,
+            headers: Object.fromEntries(uploadResponse.headers.entries())
+          })
+
+          if (!uploadResponse.ok) {
+            const errorData = await uploadResponse.json().catch(() => ({}))
+            console.log('[DEBUG] Upload error data:', errorData)
+            
+            // Handle "already_exists" case - video already processed, we can use it!
+            if (errorData.error === 'already_exists' && errorData.jobId) {
+              console.log('[DEBUG] Video already processed, using existing job:', errorData.jobId)
+              
+              // Get the existing processed video's BlobRef
+              const videoAgent = new BskyAgent({ service: 'https://video.bsky.app' })
+              const { data: status } = await videoAgent.api.app.bsky.video.getJobStatus({
+                jobId: errorData.jobId
+              })
+              
+              console.log('[DEBUG] Existing job status:', status.jobStatus)
+              
+              if (status.jobStatus.blob) {
+                const embed = { 
+                  $type: 'app.bsky.embed.video', 
+                  video: status.jobStatus.blob, 
+                  alt: 'Uploaded video'
+                } as any
+                
+                const post = await agent.post({ text, embed })
+                console.log('[DEBUG] Post created with existing video:', post.uri)
+                
+                return NextResponse.json({ ok: true, uri: post.uri })
+              }
+            }
+            
+            throw new Error(`Video upload failed: ${errorData.message || uploadResponse.statusText}`)
+          }
+
+          // Step 3: Poll job status until processing complete
+          const uploadResult = await uploadResponse.json()
+          console.log('[DEBUG] Upload result:', uploadResult)
+          
+          // The upload result directly contains job info, not nested under jobStatus
+          let jobStatus = uploadResult
+          let blob = jobStatus.blob
+
+          const videoAgent = new BskyAgent({ service: 'https://video.bsky.app' })
+          
+          while (!blob) {
+            console.log('[DEBUG] Polling job status for:', jobStatus.jobId)
+            
+            const { data: status } = await videoAgent.api.app.bsky.video.getJobStatus({
+              jobId: jobStatus.jobId
+            })
+            
+            console.log('[DEBUG] Job status:', status.jobStatus)
+            
+            if (status.jobStatus.state === 'JOB_STATE_FAILED') {
+              throw new Error(status.jobStatus.error || status.jobStatus.message || 'Video processing failed')
+            }
+            
+            if (status.jobStatus.blob) {
+              blob = status.jobStatus.blob
+            }
+            
+            // Wait 1 second before checking again
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+
+          console.log('[DEBUG] Final blob:', blob)
+
+          // Step 4: Create post with the BlobRef
+          const embed = { 
+            $type: 'app.bsky.embed.video', 
+            video: blob, 
+            alt: 'Uploaded video'
+          } as any
+          
+          const post = await agent.post({ text, embed })
+          console.log('[DEBUG] Post created:', post.uri)
+          
+          return NextResponse.json({ ok: true, uri: post.uri })
+        } catch (debugError: any) {
+          console.error('[DEBUG] Video upload error:', {
+            message: debugError.message,
+            stack: debugError.stack,
+            cause: debugError.cause
+          })
+          throw debugError
+        }
       } else {
         // Images via uploadBlob
         const encoding = file.type || 'image/jpeg'

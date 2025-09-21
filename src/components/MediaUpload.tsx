@@ -72,8 +72,15 @@ export function MediaUpload({ handle }: { handle?: string }) {
         }
         accepted.push(compressed);
       } else if (f.type.startsWith('video/')) {
-        if (f.type !== 'video/mp4') {
-          alert('Only MP4 videos are supported.');
+        // Support Bluesky's accepted video formats: mp4, mov, webm, mpeg
+        const supportedVideoTypes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/mpeg'];
+        if (!supportedVideoTypes.includes(f.type)) {
+          alert('Only MP4, MOV, WebM, and MPEG videos are supported.');
+          continue;
+        }
+        // Check file size (50MB limit for better reliability)
+        if (f.size > 50 * 1024 * 1024) {
+          alert('Video file is too large. Maximum size is 50MB.');
           continue;
         }
         accepted.push(f);
@@ -105,12 +112,25 @@ export function MediaUpload({ handle }: { handle?: string }) {
         form.append("files", mediaFiles[0]);
       }
 
-      const res = await fetch("/api/post", { method: "POST", body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Post failed");
+      // Determine which endpoint to use based on scheduling
+      let endpoint = "/api/post";
+      if (isScheduled && scheduledTime) {
+        endpoint = "/api/schedule";
+        form.append("scheduledTime", scheduledTime);
+      }
 
-      setResultUri(data.uri || null);
-      setErrorMsg(null);
+      const res = await fetch(endpoint, { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || (isScheduled ? "Scheduling failed" : "Post failed"));
+
+      if (isScheduled) {
+        setResultUri(null);
+        setErrorMsg(null);
+        alert(`Post scheduled successfully for ${new Date(scheduledTime).toLocaleString()}!`);
+      } else {
+        setResultUri(data.uri || null);
+        setErrorMsg(null);
+      }
       setText("");
       setMediaFiles([]);
       setIsScheduled(false);
@@ -195,7 +215,7 @@ export function MediaUpload({ handle }: { handle?: string }) {
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*,video/*"
+              accept="image/*,video/mp4,video/quicktime,video/webm,video/mpeg"
               onChange={handleFileSelect}
               className="hidden"
             />
@@ -217,7 +237,7 @@ export function MediaUpload({ handle }: { handle?: string }) {
                 </button>
               </div>
               <p className="text-sm text-gray-500">
-                Images auto-compressed to ≤ ~1MB. MP4 video supported (≤ ~100MB, ≤ ~3 min).
+                Images auto-compressed to ≤ ~1MB. Videos: MP4, MOV, WebM, MPEG (≤ 50MB, ≤ 60s).
               </p>
             </div>
           </div>
