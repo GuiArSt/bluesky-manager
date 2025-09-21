@@ -43,18 +43,10 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // Get current user (this would come from your auth system)
-    // For now, we'll use a placeholder - you'll need to implement proper user auth
-    const { data: { user } } = await supabaseServer.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
-    }
-
-    // Insert scheduled post
+    // Insert scheduled post (using handle as the key identifier)
     const { data, error } = await supabaseServer
       .from('scheduled_posts')
       .insert({
-        user_id: user.id,
         handle,
         text,
         media_files: mediaFiles,

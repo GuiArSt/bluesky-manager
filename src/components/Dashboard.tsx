@@ -110,7 +110,7 @@ export function Dashboard({ user }: DashboardProps) {
         </TabsContent>
 
         <TabsContent value="schedule">
-          <SchedulingPanel />
+          <SchedulingPanel handle={user?.handle} />
         </TabsContent>
 
         <TabsContent value="tools">

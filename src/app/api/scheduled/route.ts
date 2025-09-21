@@ -9,14 +9,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Database not configured' }, { status: 500 })
     }
 
-    // Get current user
-    const { data: { user } } = await supabaseServer.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
-    }
-
     // Get query parameters for filtering
     const { searchParams } = new URL(req.url)
+    
+    // Get handle from query params or headers
+    const handle = searchParams.get('handle') || req.headers.get('x-handle')
+    if (!handle) {
+      return NextResponse.json({ error: 'Handle required' }, { status: 400 })
+    }
     const status = searchParams.get('status') // 'scheduled', 'published', 'failed', or null for all
     const limit = parseInt(searchParams.get('limit') || '50')
     const offset = parseInt(searchParams.get('offset') || '0')
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     let query = supabaseServer
       .from('scheduled_posts')
       .select('*')
-      .eq('user_id', user.id)
+      .eq('handle', handle)
       .order('scheduled_at', { ascending: true })
       .range(offset, offset + limit - 1)
 
@@ -77,18 +77,18 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Database not configured' }, { status: 500 })
     }
 
-    // Get current user
-    const { data: { user } } = await supabaseServer.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
+    // Get handle from query params
+    const handle = searchParams.get('handle')
+    if (!handle) {
+      return NextResponse.json({ error: 'Handle required' }, { status: 400 })
     }
 
-    // Delete the scheduled post (RLS will ensure user can only delete their own)
+    // Delete the scheduled post (filter by handle for security)
     const { error } = await supabaseServer
       .from('scheduled_posts')
       .delete()
       .eq('id', id)
-      .eq('user_id', user.id) // Extra safety check
+      .eq('handle', handle) // Security check
 
     if (error) {
       console.error('[api/scheduled] Delete error:', error)

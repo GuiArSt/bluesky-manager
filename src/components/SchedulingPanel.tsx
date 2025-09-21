@@ -29,7 +29,7 @@ interface ScheduledPost {
   error?: string;
 }
 
-export function SchedulingPanel() {
+export function SchedulingPanel({ handle }: { handle?: string }) {
   const [scheduledPosts, setScheduledPosts] = useState<ScheduledPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,9 +46,15 @@ export function SchedulingPanel() {
 
   // Fetch scheduled posts
   const fetchScheduledPosts = async () => {
+    if (!handle) {
+      setError('No handle found. Please log in again.');
+      setLoading(false);
+      return;
+    }
+    
     try {
       setLoading(true);
-      const res = await fetch('/api/scheduled');
+      const res = await fetch(`/api/scheduled?handle=${encodeURIComponent(handle)}`);
       const data = await res.json();
       
       if (!res.ok) {
@@ -71,8 +77,13 @@ export function SchedulingPanel() {
       return;
     }
     
+    if (!handle) {
+      alert('No handle found. Please log in again.');
+      return;
+    }
+    
     try {
-      const res = await fetch(`/api/scheduled?id=${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/scheduled?id=${id}&handle=${encodeURIComponent(handle)}`, { method: 'DELETE' });
       const data = await res.json();
       
       if (!res.ok) {
@@ -188,8 +199,14 @@ export function SchedulingPanel() {
   };
 
   useEffect(() => {
-    fetchScheduledPosts();
-  }, []);
+    // Fetch posts when component mounts or handle changes
+    if (handle) {
+      fetchScheduledPosts();
+    } else {
+      setLoading(false);
+      setError('Please log in to view scheduled posts');
+    }
+  }, [handle]);
 
   const getStatusIcon = (status: string) => {
     switch (status) {
@@ -466,9 +483,9 @@ export function SchedulingPanel() {
                 </label>
                 <input
                   type="text"
-                  value={formData.handle}
+                  value={formData.handle || handle || ''}
                   onChange={(e) => setFormData({ ...formData, handle: e.target.value.replace(/^@/, '') })}
-                  placeholder="your-handle.bsky.social"
+                  placeholder={handle || "your-handle.bsky.social"}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   required
                 />
